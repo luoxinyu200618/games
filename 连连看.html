@@ -1,0 +1,604 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>连连看 - Link Match</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+  min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  user-select: none; -webkit-user-select: none;
+}
+.game-wrapper {
+  background: rgba(255,255,255,0.06);
+  border-radius: 20px; padding: 24px 28px 20px;
+  box-shadow: 0 8px 40px rgba(0,0,0,0.4);
+  border: 1px solid rgba(255,255,255,0.08);
+}
+.game-header {
+  text-align: center; margin-bottom: 12px;
+}
+.game-header h1 {
+  color: #e0e0e0; font-size: 24px; font-weight: 700;
+  letter-spacing: 4px; margin-bottom: 8px;
+}
+.status-bar {
+  display: flex; justify-content: center; gap: 24px;
+  color: #b0b0c0; font-size: 14px; margin-bottom: 4px;
+}
+.status-bar span { display: flex; align-items: center; gap: 4px; }
+.status-bar .val { color: #f0c040; font-weight: 600; min-width: 36px; text-align: center; }
+.combo-badge {
+  color: #ff6b6b; font-weight: 700; font-size: 13px;
+  opacity: 0; transition: opacity 0.2s;
+}
+.combo-badge.active { opacity: 1; animation: pulse 0.3s ease-out; }
+@keyframes pulse { 0% { transform: scale(1.4); } 100% { transform: scale(1); } }
+canvas {
+  display: block; border-radius: 10px;
+  cursor: pointer; background: rgba(0,0,0,0.2);
+}
+.btn-row {
+  display: flex; justify-content: center; gap: 16px; margin-top: 14px;
+}
+.btn {
+  padding: 8px 20px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.15);
+  background: rgba(255,255,255,0.08); color: #d0d0d0; font-size: 14px;
+  cursor: pointer; transition: all 0.2s;
+  font-family: inherit;
+}
+.btn:hover { background: rgba(255,255,255,0.15); color: #fff; border-color: rgba(255,255,255,0.25); }
+.btn:active { transform: scale(0.96); }
+.btn.hint { border-color: rgba(100,220,100,0.4); }
+.btn.hint:hover { background: rgba(100,220,100,0.15); }
+.btn.shuffle { border-color: rgba(220,180,60,0.4); }
+.btn.shuffle:hover { background: rgba(220,180,60,0.15); }
+.btn.reset { border-color: rgba(220,100,100,0.4); }
+.btn.reset:hover { background: rgba(220,100,100,0.15); }
+.msg-overlay {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,0.7); display: flex; align-items: center; justify-content: center;
+  z-index: 100; animation: fadeIn 0.3s;
+}
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+.msg-box {
+  background: #1e1e36; border: 1px solid rgba(255,255,255,0.15);
+  border-radius: 16px; padding: 32px 40px; text-align: center; color: #e0e0e0;
+}
+.msg-box h2 { font-size: 28px; margin-bottom: 12px; }
+.msg-box p { font-size: 15px; color: #a0a0b0; margin-bottom: 20px; }
+.msg-box .btn { font-size: 16px; padding: 10px 28px; }
+</style>
+</head>
+<body>
+<div class="game-wrapper">
+  <div class="game-header">
+    <h1>连 连 看</h1>
+    <div class="status-bar">
+      <span>⏱ <span class="val" id="timer">00:00</span></span>
+      <span>⭐ <span class="val" id="score">0</span></span>
+      <span>📦 <span class="val" id="remaining">40对</span></span>
+      <span class="combo-badge" id="combo">COMBO x1</span>
+    </div>
+  </div>
+  <canvas id="game-canvas" width="580" height="464"></canvas>
+  <div class="btn-row">
+    <button class="btn hint" id="btn-hint">💡 提示</button>
+    <button class="btn shuffle" id="btn-shuffle">🔀 洗牌</button>
+    <button class="btn reset" id="btn-reset">🔄 新游戏</button>
+  </div>
+</div>
+<script>
+// ========== 常量 & 配置 ==========
+const COLS = 10, ROWS = 8;
+const CELL_SIZE = 58;
+const TILE_SIZE = 54;
+const GAP = 2;
+const INTERNAL_ROWS = ROWS + 2;
+const INTERNAL_COLS = COLS + 2;
+const ANIM_DURATION = 350;
+
+const TILE_COLORS = ["#e04040","#4080e0","#40b850","#e0b830","#a840d0"];
+const ANIM_LINE_COLOR = "rgba(255,220,60,0.9)";
+
+// ========== Board 棋盘逻辑 ==========
+class Board {
+  constructor() {
+    this.grid = [];
+    this.reset();
+  }
+
+  reset() {
+    this.grid = Array.from({length: INTERNAL_ROWS}, () => new Array(INTERNAL_COLS).fill(0));
+    const tiles = [];
+    for (let i = 1; i <= 40; i++) { tiles.push(i, i); }
+    for (let i = tiles.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [tiles[i], tiles[j]] = [tiles[j], tiles[i]];
+    }
+    let idx = 0;
+    for (let r = 1; r <= ROWS; r++)
+      for (let c = 1; c <= COLS; c++)
+        this.grid[r][c] = tiles[idx++];
+  }
+
+  get(r, c) { return this.grid[r] ? this.grid[r][c] : 0; }
+  isEmpty(r, c) { return r >= 0 && r < INTERNAL_ROWS && c >= 0 && c < INTERNAL_COLS && this.grid[r][c] === 0; }
+  isInPlay(r, c) { return r >= 1 && r <= ROWS && c >= 1 && c <= COLS; }
+
+  remove(r1, c1, r2, c2) { this.grid[r1][c1] = 0; this.grid[r2][c2] = 0; }
+
+  remainingPairs() {
+    let cnt = 0;
+    for (let r = 1; r <= ROWS; r++)
+      for (let c = 1; c <= COLS; c++)
+        if (this.grid[r][c] !== 0) cnt++;
+    return cnt / 2;
+  }
+
+  isLineClear(r1, c1, r2, c2) {
+    if (r1 === r2) {
+      const [lo, hi] = c1 < c2 ? [c1, c2] : [c2, c1];
+      for (let c = lo + 1; c < hi; c++) if (!this.isEmpty(r1, c)) return false;
+      return true;
+    }
+    if (c1 === c2) {
+      const [lo, hi] = r1 < r2 ? [r1, r2] : [r2, r1];
+      for (let r = lo + 1; r < hi; r++) if (!this.isEmpty(r, c1)) return false;
+      return true;
+    }
+    return false;
+  }
+
+  findPath(r1, c1, r2, c2) {
+    if (r1 === r2 && c1 === c2) return null;
+    const t1 = this.get(r1, c1), t2 = this.get(r2, c2);
+    if (t1 === 0 || t1 !== t2) return null;
+
+    // 0 拐：直连
+    if ((r1 === r2 || c1 === c2) && this.isLineClear(r1, c1, r2, c2))
+      return [{r:r1,c:c1},{r:r2,c:c2}];
+
+    // 1 拐：L 形
+    if (this.isEmpty(r1, c2) && this.isLineClear(r1,c1,r1,c2) && this.isLineClear(r1,c2,r2,c2))
+      return [{r:r1,c:c1},{r:r1,c:c2},{r:r2,c:c2}];
+    if (this.isEmpty(r2, c1) && this.isLineClear(r1,c1,r2,c1) && this.isLineClear(r2,c1,r2,c2))
+      return [{r:r1,c:c1},{r:r2,c:c1},{r:r2,c:c2}];
+
+    // 2 拐：扫描行
+    for (let r = 0; r < INTERNAL_ROWS; r++) {
+      if (r === r1 && r === r2) continue;
+      if (this.isEmpty(r,c1) && this.isEmpty(r,c2) &&
+          this.isLineClear(r1,c1,r,c1) && this.isLineClear(r,c1,r,c2) && this.isLineClear(r,c2,r2,c2))
+        return [{r:r1,c:c1},{r:r,c:c1},{r:r,c:c2},{r:r2,c:c2}];
+    }
+    // 2 拐：扫描列
+    for (let c = 0; c < INTERNAL_COLS; c++) {
+      if (c === c1 && c === c2) continue;
+      if (this.isEmpty(r1,c) && this.isEmpty(r2,c) &&
+          this.isLineClear(r1,c1,r1,c) && this.isLineClear(r1,c,r2,c) && this.isLineClear(r2,c,r2,c2))
+        return [{r:r1,c:c1},{r:r1,c:c},{r:r2,c:c},{r:r2,c:c2}];
+    }
+    return null;
+  }
+
+  findAnyPair() {
+    const pos = [];
+    for (let r = 1; r <= ROWS; r++)
+      for (let c = 1; c <= COLS; c++)
+        if (this.grid[r][c] !== 0) pos.push({r,c});
+    for (let i = 0; i < pos.length; i++)
+      for (let j = i + 1; j < pos.length; j++)
+        if (this.grid[pos[i].r][pos[i].c] === this.grid[pos[j].r][pos[j].c])
+          if (this.findPath(pos[i].r, pos[i].c, pos[j].r, pos[j].c))
+            return [pos[i], pos[j]];
+    return null;
+  }
+
+  shuffle() {
+    const pos = [], vals = [];
+    for (let r = 1; r <= ROWS; r++)
+      for (let c = 1; c <= COLS; c++)
+        if (this.grid[r][c] !== 0) { pos.push({r,c}); vals.push(this.grid[r][c]); }
+    // Fisher-Yates
+    for (let i = vals.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [vals[i], vals[j]] = [vals[j], vals[i]];
+    }
+    for (let i = 0; i < pos.length; i++)
+      this.grid[pos[i].r][pos[i].c] = vals[i];
+    // ensure solvable
+    let tries = 0;
+    while (!this.findAnyPair() && tries < 100) {
+      for (let i = vals.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [vals[i], vals[j]] = [vals[j], vals[i]];
+      }
+      for (let i = 0; i < pos.length; i++)
+        this.grid[pos[i].r][pos[i].c] = vals[i];
+      tries++;
+    }
+  }
+}
+// ========== 几何图形绘制 ==========
+function drawShape(ctx, cx, cy, size, idx, color) {
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  switch (idx) {
+    case 0: // 圆
+      ctx.arc(cx, cy, size * 0.62, 0, Math.PI * 2); ctx.fill(); break;
+    case 1: { // 正方形
+      const h = size * 0.55;
+      ctx.rect(cx - h, cy - h, h * 2, h * 2); ctx.fill(); break;
+    }
+    case 2: // 正三角
+      ctx.moveTo(cx, cy - size * 0.68);
+      ctx.lineTo(cx - size * 0.62, cy + size * 0.5);
+      ctx.lineTo(cx + size * 0.62, cy + size * 0.5);
+      ctx.closePath(); ctx.fill(); break;
+    case 3: // 菱形
+      ctx.moveTo(cx, cy - size * 0.7);
+      ctx.lineTo(cx + size * 0.5, cy);
+      ctx.lineTo(cx, cy + size * 0.7);
+      ctx.lineTo(cx - size * 0.5, cy);
+      ctx.closePath(); ctx.fill(); break;
+    case 4: // 五边形
+      for (let i = 0; i < 5; i++) {
+        const a = -Math.PI/2 + i * Math.PI*2/5;
+        const px = cx + size*0.62*Math.cos(a), py = cy + size*0.62*Math.sin(a);
+        i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.fill(); break;
+    case 5: // 六边形
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI*2/6;
+        const px = cx + size*0.62*Math.cos(a), py = cy + size*0.62*Math.sin(a);
+        i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.fill(); break;
+    case 6: // 五角星
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI/2 + i * Math.PI/5;
+        const r = i % 2 === 0 ? size * 0.65 : size * 0.28;
+        const px = cx + r*Math.cos(a), py = cy + r*Math.sin(a);
+        i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.fill(); break;
+    case 7: { // 十字
+      const w = size * 0.22, h = size * 0.68;
+      ctx.fillRect(cx - w, cy - h, w*2, h*2);
+      ctx.fillRect(cx - h, cy - w, h*2, w*2);
+    } break;
+  }
+}
+
+// ========== 渲染器 ==========
+function tileCanvasPos(r, c) {
+  return {
+    x: (c - 1) * CELL_SIZE + CELL_SIZE / 2,
+    y: (r - 1) * CELL_SIZE + CELL_SIZE / 2
+  };
+}
+
+function drawTile(ctx, r, c, tileType, state) {
+  const x = (c - 1) * CELL_SIZE + GAP;
+  const y = (r - 1) * CELL_SIZE + GAP;
+
+  // 底色
+  let bg = "#f0f0f8", border = "#c8c8d4", borderW = 1;
+  if (state === "selected") { border = "#ffc800"; borderW = 3; }
+  else if (state === "hint") { border = "#50e850"; borderW = 3; bg = "#e8ffe8"; }
+
+  // 圆角矩形背景
+  const radius = 8;
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + TILE_SIZE - radius, y);
+  ctx.quadraticCurveTo(x + TILE_SIZE, y, x + TILE_SIZE, y + radius);
+  ctx.lineTo(x + TILE_SIZE, y + TILE_SIZE - radius);
+  ctx.quadraticCurveTo(x + TILE_SIZE, y + TILE_SIZE, x + TILE_SIZE - radius, y + TILE_SIZE);
+  ctx.lineTo(x + radius, y + TILE_SIZE);
+  ctx.quadraticCurveTo(x, y + TILE_SIZE, x, y + TILE_SIZE - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x, y);
+  ctx.closePath();
+  ctx.fillStyle = bg;
+  ctx.fill();
+
+  // 选中动画光晕
+  if (state === "selected") {
+    ctx.shadowColor = "rgba(255,200,0,0.6)";
+    ctx.shadowBlur = 12;
+  }
+  ctx.strokeStyle = border;
+  ctx.lineWidth = borderW;
+  ctx.stroke();
+  ctx.shadowColor = "transparent";
+  ctx.shadowBlur = 0;
+
+  // 图形
+  if (tileType > 0) {
+    const cx = x + TILE_SIZE / 2;
+    const cy = y + TILE_SIZE / 2;
+    const shapeIdx = (tileType - 1) % 8;
+    const colorIdx = Math.floor((tileType - 1) / 8);
+    drawShape(ctx, cx, cy, TILE_SIZE / 2 - 4, shapeIdx, TILE_COLORS[colorIdx]);
+  }
+}
+
+function drawBoard(ctx, board, selected, hintPair) {
+  ctx.clearRect(0, 0, COLS * CELL_SIZE, ROWS * CELL_SIZE);
+  for (let r = 1; r <= ROWS; r++) {
+    for (let c = 1; c <= COLS; c++) {
+      const t = board.get(r, c);
+      if (t === 0) continue;
+      let state = "normal";
+      if (selected && selected.r === r && selected.c === c) state = "selected";
+      if (hintPair) {
+        if ((hintPair[0].r === r && hintPair[0].c === c) ||
+            (hintPair[1].r === r && hintPair[1].c === c)) state = "hint";
+      }
+      drawTile(ctx, r, c, t, state);
+    }
+  }
+}
+
+function drawConnectionLine(ctx, path, progress) {
+  if (!path || path.length < 2) return;
+  ctx.save();
+  ctx.strokeStyle = ANIM_LINE_COLOR;
+  ctx.lineWidth = 4;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.shadowColor = "rgba(255,200,0,0.7)";
+  ctx.shadowBlur = 8;
+
+  const totalSegs = path.length - 1;
+  const fullProgress = Math.min(progress, 1);
+  const segsToDraw = fullProgress * totalSegs;
+
+  ctx.beginPath();
+  for (let i = 0; i < path.length; i++) {
+    const pt = tileCanvasPos(path[i].r, path[i].c);
+    if (i === 0) ctx.moveTo(pt.x, pt.y);
+    else ctx.lineTo(pt.x, pt.y);
+  }
+
+  // 逐段裁剪式绘制
+  if (progress < 1) {
+    const drawnLen = segsToDraw;
+    const fullIdx = Math.floor(drawnLen);
+    const frac = drawnLen - fullIdx;
+    const endSeg = Math.min(fullIdx, path.length - 2);
+    const startPt = tileCanvasPos(path[endSeg].r, path[endSeg].c);
+    const endPt = tileCanvasPos(path[endSeg + 1].r, path[endSeg + 1].c);
+    const clipX = startPt.x + (endPt.x - startPt.x) * frac;
+    const clipY = startPt.y + (endPt.y - startPt.y) * frac;
+    ctx.lineTo(clipX, clipY);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+// ========== Game 游戏状态机 ==========
+class Game {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.board = new Board();
+    this.selected = null;
+    this.hintPair = null;
+    this.score = 0;
+    this.combo = 0;
+    this.lastMatchTime = 0;
+    this.startTime = 0;
+    this.elapsed = 0;
+    this.state = "playing"; // playing | animating | victory
+    this.animPath = null;
+    this.animStart = 0;
+    this.rafId = null;
+  }
+
+  start() {
+    this.board.reset();
+    this.selected = null;
+    this.hintPair = null;
+    this.score = 0;
+    this.combo = 0;
+    this.startTime = Date.now();
+    this.elapsed = 0;
+    this.state = "playing";
+    this.animPath = null;
+    this.updateUI();
+    if (this.rafId) cancelAnimationFrame(this.rafId);
+    this.loop();
+  }
+
+  reset() { this.start(); }
+
+  loop() {
+    this.update();
+    this.draw();
+    this.rafId = requestAnimationFrame(() => this.loop());
+  }
+
+  update() {
+    this.elapsed = Math.floor((Date.now() - this.startTime) / 1000);
+
+    // 动画中
+    if (this.state === "animating") {
+      if (Date.now() - this.animStart >= ANIM_DURATION) {
+        // 动画结束，消除方块
+        const p = this.animPath;
+        this.board.remove(p[0].r, p[0].c, p[p.length-1].r, p[p.length-1].c);
+        this.animPath = null;
+        this.selected = null;
+        this.state = "playing";
+
+        // 连击判定
+        if (Date.now() - this.lastMatchTime < 3000) {
+          this.combo++;
+        } else {
+          this.combo = 1;
+        }
+        this.lastMatchTime = Date.now();
+        this.score += 10 * this.combo;
+
+        // 卡死检查
+        if (this.board.remainingPairs() === 0) {
+          // 时间奖励
+          const timeBonus = Math.max(0, 300 - this.elapsed) * 2;
+          this.score += timeBonus;
+          this.state = "victory";
+        } else if (!this.board.findAnyPair()) {
+          this.board.shuffle();
+          this.score = Math.max(0, this.score - 10);
+        }
+        this.updateUI();
+      }
+    }
+  }
+
+  draw() {
+    const ctx = this.ctx;
+    drawBoard(ctx, this.board, this.selected,
+      this.state === "playing" ? this.hintPair : null);
+
+    // 绘制连线动画
+    if (this.state === "animating" && this.animPath) {
+      const progress = Math.min(1, (Date.now() - this.animStart) / ANIM_DURATION);
+      drawConnectionLine(ctx, this.animPath, progress);
+    }
+  }
+
+  handleClick(ex, ey) {
+    if (this.state !== "playing") return;
+    const c = Math.floor(ex / CELL_SIZE) + 1;
+    const r = Math.floor(ey / CELL_SIZE) + 1;
+    if (!this.board.isInPlay(r, c) || this.board.isEmpty(r, c)) return;
+
+    this.hintPair = null;
+
+    if (this.selected === null) {
+      this.selected = {r, c};
+    } else if (this.selected.r === r && this.selected.c === c) {
+      this.selected = null;
+    } else {
+      const path = this.board.findPath(this.selected.r, this.selected.c, r, c);
+      if (path) {
+        this.animPath = path;
+        this.animStart = Date.now();
+        this.state = "animating";
+      } else {
+        // 选不中，切换到新选
+        this.selected = {r, c};
+      }
+    }
+  }
+
+  showHint() {
+    if (this.state !== "playing") return;
+    const pair = this.board.findAnyPair();
+    if (pair) {
+      this.hintPair = pair;
+      this.selected = null;
+      this.score = Math.max(0, this.score - 3);
+      this.updateUI();
+      // 3秒后自动清除提示
+      clearTimeout(this._hintTimer);
+      this._hintTimer = setTimeout(() => { this.hintPair = null; }, 3000);
+    }
+  }
+
+  doShuffle() {
+    if (this.state !== "playing") return;
+    this.board.shuffle();
+    this.selected = null;
+    this.hintPair = null;
+    this.score = Math.max(0, this.score - 8);
+    this.updateUI();
+  }
+
+  updateUI() {
+    const m = Math.floor(this.elapsed / 60);
+    const s = this.elapsed % 60;
+    document.getElementById("timer").textContent =
+      String(m).padStart(2,"0") + ":" + String(s).padStart(2,"0");
+    document.getElementById("score").textContent = this.score;
+    document.getElementById("remaining").textContent = this.board.remainingPairs() + "对";
+
+    const comboEl = document.getElementById("combo");
+    if (this.combo >= 2) {
+      comboEl.textContent = "COMBO x" + this.combo;
+      comboEl.classList.add("active");
+      setTimeout(() => comboEl.classList.remove("active"), 300);
+    } else {
+      comboEl.classList.remove("active");
+    }
+  }
+}
+// ========== 初始化 ==========
+let game;
+window.addEventListener("DOMContentLoaded", () => {
+  const canvas = document.getElementById("game-canvas");
+  game = new Game(canvas);
+
+  canvas.addEventListener("click", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const ex = (e.clientX - rect.left) * scaleX;
+    const ey = (e.clientY - rect.top) * scaleY;
+    game.handleClick(ex, ey);
+  });
+
+  document.getElementById("btn-hint").addEventListener("click", () => game.showHint());
+  document.getElementById("btn-shuffle").addEventListener("click", () => game.doShuffle());
+  document.getElementById("btn-reset").addEventListener("click", () => game.reset());
+
+  // 键盘快捷键
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "h" || e.key === "H") game.showHint();
+    if (e.key === "s" || e.key === "S") game.doShuffle();
+    if (e.key === "r" || e.key === "R") game.reset();
+  });
+
+  // 胜利弹窗
+  const origUpdateUI = game.updateUI.bind(game);
+  game.updateUI = function() {
+    origUpdateUI();
+    if (this.state === "victory") {
+      showVictory(this.score, this.elapsed);
+    }
+  };
+
+  game.start();
+});
+
+function showVictory(score, elapsed) {
+  // 移除旧弹窗
+  const old = document.querySelector(".msg-overlay");
+  if (old) old.remove();
+
+  const m = Math.floor(elapsed / 60);
+  const s = elapsed % 60;
+  const overlay = document.createElement("div");
+  overlay.className = "msg-overlay";
+  overlay.innerHTML = `<div class="msg-box">
+    <h2>🎉 恭喜通关！</h2>
+    <p>用时 ${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}　｜　得分 ${score}</p>
+    <button class="btn reset" id="btn-replay">🔄 再来一局</button>
+  </div>`;
+  document.body.appendChild(overlay);
+  overlay.querySelector("#btn-replay").addEventListener("click", () => {
+    overlay.remove();
+    game.reset();
+  });
+}
+</script>
+</body>
+</html>
